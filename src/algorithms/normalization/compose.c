@@ -1,0 +1,153 @@
+/**
+ * @file compose.c
+ * @brief Canonical recomposition for NFC / NFKC.
+ *
+ * After decomposition and canonical ordering, normalization forms with
+ * composition enabled must fold eligible starter + non-starter pairs back into
+ * precomposed code points.
+ *
+ * This file provides:
+ *
+ *   recompose()       -- in-place recomposition over an ordered buffer
+ *   get_composition() -- generated composition-table lookup
+ *
+ * Hangul composition is handled algorithmically, while all other canonical
+ * compositions go through generated lookup data. The recomposition walk keeps
+ * track of the last starter and applies Unicode's blocking rule so only legal
+ * compositions are merged.
+ */
+#include "utils.h"
+
+/**
+ * @brief Recompose an ordered decomposition buffer in place.
+ *
+ * Input is expected to already be in canonical order. The function returns the
+ * new logical length after successful merges.
+ */
+size_t recompose(uint32_t *buffer, size_t len) {
+    if (len < 2)
+        return len;
+
+    int last_starter_idx = -1;
+
+    if (get_ccc(buffer[0]) == 0)
+        last_starter_idx = 0;
+
+    size_t result_len = 1;
+
+    for (size_t i = 1; i < len; i++) {
+        uint32_t ch = buffer[i];
+        uint8_t ch_ccc = get_ccc(ch);
+
+        // Try to combine with last starter
+        if (last_starter_idx >= 0) {
+            uint32_t starter = buffer[last_starter_idx];
+
+            // Blocked: a character B between starter and ch has ccc(B) >= ccc(ch)
+            bool blocked = false;
+            if (last_starter_idx < (int)result_len - 1) {
+                for (int k = last_starter_idx + 1; k < (int)result_len; k++) {
+                    if (get_ccc(buffer[k]) >= ch_ccc) {
+                        blocked = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!blocked) {
+                uint32_t combined = 0;
+
+                // L + V -> LV
+                if (starter >= HANGUL_L_BASE && starter < HANGUL_L_BASE + HANGUL_L_COUNT &&
+                    ch >= HANGUL_V_BASE && ch < HANGUL_V_BASE + HANGUL_V_COUNT) {
+                    uint32_t l_idx = starter - HANGUL_L_BASE;
+                    uint32_t v_idx = ch - HANGUL_V_BASE;
+                    combined = HANGUL_S_BASE + (l_idx * HANGUL_N_COUNT) + (v_idx * HANGUL_T_COUNT);
+                }
+                // LV + T -> LVT
+                else if (starter >= HANGUL_S_BASE && starter < HANGUL_S_BASE + HANGUL_S_COUNT &&
+                         ((starter - HANGUL_S_BASE) % HANGUL_T_COUNT) == 0 && ch >= HANGUL_T_BASE &&
+                         ch < HANGUL_T_BASE + HANGUL_T_COUNT) {
+                    uint32_t t_idx = ch - HANGUL_T_BASE;
+                    combined = starter + t_idx;
+                } else {
+                    // Look up in composition table
+                    combined = find_composition(starter, ch);
+                }
+
+                if (combined) {
+                    buffer[last_starter_idx] = combined;
+                    continue;
+                }
+            }
+        }
+
+        // If not combined, append current char
+        if (ch_ccc == 0) {
+            last_starter_idx = result_len;
+        }
+
+        buffer[result_len++] = ch;
+    }
+
+    return result_len;
+}
+
+/**
+ * @brief Look up a canonical composition pair in the generated hash table.
+ */
+uint32_t get_composition(uint32_t first, uint32_t second) {
+    // O(1) lookup via compile-time generated perfect hash table.
+    // FNV-1a hash with seed, open addressing + linear probing (max 6 probes).
+    if (comp_hash_size == 0) {
+        // Fallback: no hash table available — should not happen with proper code-gen
+        return 0;
+    }
+
+    uint32_t h = comp_hash_seed;
+    h = ((h ^ (first & 0xFFFF)) * 0x01000193u) & 0xFFFFFFFFu;
+    h = ((h ^ (first >> 16)) * 0x01000193u) & 0xFFFFFFFFu;
+    h = ((h ^ (second & 0xFFFF)) * 0x01000193u) & 0xFFFFFFFFu;
+    h = ((h ^ (second >> 16)) * 0x01000193u) & 0xFFFFFFFFu;
+
+    // comp_hash_table is declared as extern; access via pointer to avoid
+    // needing the full type definition in the header.
+    extern const struct {
+        uint32_t first;
+        uint32_t second;
+        uint32_t composed;
+    } comp_hash_table[];
+
+    uint32_t slot = h % (uint32_t)comp_hash_size;
+    for (uint32_t probe = 0; probe <= comp_hash_max_probe; probe++) {
+        uint32_t idx = (slot + probe) % (uint32_t)comp_hash_size;
+        uint32_t ef = comp_hash_table[idx].first;
+        uint32_t es = comp_hash_table[idx].second;
+        uint32_t ec = comp_hash_table[idx].composed;
+
+        if (ef == 0 && es == 0 && ec == 0) {
+            return 0;  // Empty slot → not found
+        }
+        if (ef == first && es == second) {
+            return ec;  // Found!
+        }
+    }
+    return 0;  // Exhausted probe chain → not found
+}
+
+void init_compose_hash(void) {
+    // No-op: hash table is compile-time generated by generate_normalization_tables.py
+}
+
+void add_compose_pair(uint32_t base, uint32_t combiner, uint32_t composed) {
+    (void)base;
+    (void)combiner;
+    (void)composed;
+    // No-op: hash table is compile-time generated
+}
+
+uint32_t compose_fast(uint32_t base, uint32_t combiner) {
+    (void)base;
+    (void)combiner;
+    return 0;  // Falls back to get_composition() binary search
+}

@@ -1,0 +1,362 @@
+#!/bin/bash
+# =============================================================================
+# decoder — Unified CLI for the Decoder Unicode library
+# =============================================================================
+
+set -euo pipefail
+
+_find_bin() {
+    local name="$1"
+    local script_dir
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    local candidate="${script_dir}/../build/${name}"
+    [[ -x "$candidate" ]] && {
+        echo "$candidate"
+        return
+    }
+    if command -v "$name" >/dev/null 2>&1; then
+        command -v "$name"
+        return
+    fi
+    echo ""
+}
+
+PDF_NORMALIZE="$(_find_bin pdf_normalize)"
+PDF_OCR="$(_find_bin pdf_ocr)"
+TEXT_NORMALIZE="$(_find_bin text_normalize)"
+
+DECODER_VERSION="1.1.0 (Unicode 17.0)"
+
+if [[ -t 2 ]]; then
+    BOLD=$'\033[1m'
+    DIM=$'\033[2m'
+    CYAN=$'\033[0;36m'
+    RESET=$'\033[0m'
+else
+    BOLD=''
+    DIM=''
+    CYAN=''
+    RESET=''
+fi
+
+die() {
+    echo "Error: $*" >&2
+    exit 1
+}
+
+lower_ext() {
+    local name="${1##*/}"
+    if [[ "$name" != *.* ]]; then
+        echo ""
+        return
+    fi
+    printf '%s\n' "${name##*.}" | tr '[:upper:]' '[:lower:]'
+}
+
+is_pdf_like_input() {
+    local path="$1"
+    [[ -d "$path" ]] && return 0
+    case "$(lower_ext "$path")" in
+        pdf|epub|xps|cbz) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+pdf_default_output_path() {
+    local input="$1"
+    local format="$2"
+    local ext="txt"
+    local dir
+    local base
+
+    [[ "$format" == "md" ]] && ext="md"
+    dir="$(dirname "$input")"
+    base="$(basename "$input")"
+    base="${base%.*}"
+    printf '%s/%s.%s\n' "$dir" "$base" "$ext"
+}
+
+pdf_default_output_dir() {
+    printf '%s-out\n' "${1%/}"
+}
+
+usage_main() {
+    cat >&2 <<EOF
+${BOLD}decoder${RESET} ${DIM}v${DECODER_VERSION}${RESET}
+
+${BOLD}USAGE${RESET}
+  decoder <file.pdf|dir> [options]
+  decoder pdf <file.pdf|dir> [options]
+  decoder normalize [input.txt] [options]
+
+${BOLD}COMMANDS${RESET}
+  ${CYAN}pdf${RESET}        PDF/EPUB extract
+  ${CYAN}normalize${RESET}  Text normalize
+  ${CYAN}help${RESET}       This screen
+
+${BOLD}COMMON USE${RESET}
+  decoder book.pdf
+  decoder book.pdf --md
+  decoder ./library/ --md -j 8
+  decoder normalize messy.txt -o clean.txt
+  cat messy.txt | decoder normalize -f nfkc
+
+Run ${CYAN}decoder pdf --help${RESET} or ${CYAN}decoder normalize --help${RESET} for full options.
+EOF
+}
+
+usage_pdf() {
+    cat >&2 <<EOF
+${BOLD}decoder pdf${RESET} — Extract text from PDF/EPUB files
+
+${BOLD}USAGE${RESET}
+  decoder book.pdf [options]
+  decoder ./library/ [options]
+  decoder pdf <input> [options]
+
+${BOLD}COMMON OPTIONS${RESET}
+  --txt                 Save as .txt (default)
+  --md                  Save as .md
+  -o, --output <path>   Output file or directory
+  -p, --pages <range>   Single file page range, e.g. 1-5
+  -j, --jobs <N>        Parallel jobs in directory mode
+  -f, --form <form>     nfc | nfd | nfkc | nfkd
+  --pagination          Keep page markers in output
+  --no-repair           Disable hyphen + glyph cleanup
+  --no-layout-aware     Disable layout heuristics
+  -v, --verbose         Verbose stderr output
+  --stats               Print extraction stats
+
+${BOLD}EXAMPLES${RESET}
+  decoder book.pdf
+  decoder book.pdf --md
+  decoder book.pdf -o /tmp/book.md --md
+  decoder ./library/ --md -o ./out/
+  decoder ./library/ -j 8 --stats
+
+${BOLD}DEFAULTS${RESET}
+  Single file: writes next to the input as .txt or .md
+  Directory:   writes to <input>-out/ if -o is omitted
+  Fallback:    runs pdf_ocr if MuPDF extracts too little text
+
+Run ${CYAN}pdf_normalize --help${RESET} for every low-level option.
+EOF
+}
+
+usage_normalize() {
+    cat >&2 <<EOF
+${BOLD}decoder normalize${RESET} — Normalize plain text to Unicode forms
+
+${BOLD}USAGE${RESET}
+  decoder normalize [input.txt] [options]
+  cat file.txt | decoder normalize [options]
+
+${BOLD}COMMON OPTIONS${RESET}
+  -o, --output <path>   Output file (default: stdout)
+  -f, --form <form>     nfc | nfd | nfkc | nfkd
+  -s, --sanitize        Apply sanitize preset
+  -v, --verbose         Show stats
+
+${BOLD}EXAMPLES${RESET}
+  decoder normalize raw.txt -o clean.txt
+  decoder normalize raw.txt -f nfkc -s -o clean.txt
+  cat raw.txt | decoder normalize > clean.txt
+
+Run ${CYAN}text_normalize --help${RESET} for every low-level option.
+EOF
+}
+
+run_normalize() {
+    [[ -n "$TEXT_NORMALIZE" ]] || die "text_normalize not found. Rebuild or reinstall Decoder."
+
+    for arg in "$@"; do
+        case "$arg" in
+            -h|--help)
+                usage_normalize
+                return 0
+                ;;
+        esac
+    done
+
+    exec "$TEXT_NORMALIZE" "$@"
+}
+
+run_pdf() {
+    [[ -n "$PDF_NORMALIZE" ]] || die "pdf_normalize not found. Rebuild or reinstall Decoder."
+
+    local orig_args=("$@")
+    local forward_args=()
+    local input=""
+    local output=""
+    local form="nfc"
+    local format="txt"
+    local min_bytes=50
+    local langs="tr,en"
+    local dpi=300
+    local i=0
+    local token
+    local next
+
+    while (( i < ${#orig_args[@]} )); do
+        token="${orig_args[$i]}"
+        case "$token" in
+            -h|--help)
+                usage_pdf
+                return 0
+                ;;
+            --version)
+                exec "$PDF_NORMALIZE" --version
+                ;;
+            -o|--output|-d|--dpi|-l|--lang|-f|--form|-m|--min-bytes|-p|--pages|-j|--jobs|--format)
+                (( i + 1 < ${#orig_args[@]} )) || die "option '$token' requires a value"
+                next="${orig_args[$((i + 1))]}"
+                forward_args+=("$token" "$next")
+                case "$token" in
+                    -o|--output) output="$next" ;;
+                    -d|--dpi) dpi="$next" ;;
+                    -l|--lang) langs="$next" ;;
+                    -f|--form) form="$next" ;;
+                    -m|--min-bytes) min_bytes="$next" ;;
+                    --format)
+                        if [[ "$next" == "md" ]]; then
+                            format="md"
+                        else
+                            format="txt"
+                        fi
+                        ;;
+                esac
+                i=$((i + 2))
+                ;;
+            --md)
+                format="md"
+                forward_args+=("$token")
+                i=$((i + 1))
+                ;;
+            --txt)
+                format="txt"
+                forward_args+=("$token")
+                i=$((i + 1))
+                ;;
+            -*)
+                forward_args+=("$token")
+                i=$((i + 1))
+                ;;
+            *)
+                if [[ -z "$input" ]]; then
+                    input="$token"
+                fi
+                forward_args+=("$token")
+                i=$((i + 1))
+                ;;
+        esac
+    done
+
+    [[ -n "$input" ]] || die "no input specified"
+    [[ -f "$input" || -d "$input" ]] || die "'$input' is not a file or directory"
+
+    if [[ -d "$input" && -z "$output" ]]; then
+        output="$(pdf_default_output_dir "$input")"
+        forward_args+=("-o" "$output")
+    fi
+
+    "$PDF_NORMALIZE" "${forward_args[@]}"
+
+    [[ -n "$PDF_OCR" ]] || return 0
+
+    if [[ -f "$input" ]]; then
+        local input_ext
+        local resolved_output
+        local bytes
+
+        input_ext="$(lower_ext "$input")"
+        [[ "$input_ext" == "pdf" ]] || return 0
+
+        resolved_output="$output"
+        if [[ -z "$resolved_output" ]]; then
+            resolved_output="$(pdf_default_output_path "$input" "$format")"
+        fi
+
+        if [[ -f "$resolved_output" ]]; then
+            bytes="$(wc -c < "$resolved_output" | tr -d ' ')"
+            if [[ "$bytes" -lt "$min_bytes" ]]; then
+                echo "⚠️  MuPDF extracted $bytes bytes — falling back to Vision OCR..." >&2
+                "$PDF_OCR" "$input" -o "$resolved_output" -l "$langs" -d "$dpi"
+                if [[ -n "$TEXT_NORMALIZE" && -f "$resolved_output" ]]; then
+                    "$TEXT_NORMALIZE" "$resolved_output" -o "$resolved_output" -f "$form"
+                fi
+            fi
+        fi
+        return 0
+    fi
+
+    local input_clean="${input%/}"
+    local output_clean="${output%/}"
+    local ext="$format"
+    local out_file
+    local rel
+    local stem
+    local source_pdf
+    local source_epub
+    local source
+    local bytes
+
+    while IFS= read -r -d '' out_file; do
+        bytes="$(wc -c < "$out_file" | tr -d ' ')"
+        if [[ "$bytes" -ge "$min_bytes" ]]; then
+            continue
+        fi
+
+        rel="${out_file#${output_clean}/}"
+        stem="${rel%.$ext}"
+        source_pdf="${input_clean}/${stem}.pdf"
+        source_epub="${input_clean}/${stem}.epub"
+        source=""
+
+        if [[ -f "$source_pdf" ]]; then
+            source="$source_pdf"
+        elif [[ -f "$source_epub" ]]; then
+            source="$source_epub"
+        fi
+
+        [[ -n "$source" ]] || continue
+        [[ "$(lower_ext "$source")" == "pdf" ]] || continue
+
+        echo "⚠️  OCR fallback: $(basename "$source") ($bytes bytes from MuPDF)" >&2
+        "$PDF_OCR" "$source" -o "$out_file" -l "$langs" -d "$dpi"
+        if [[ -n "$TEXT_NORMALIZE" && -f "$out_file" ]]; then
+            "$TEXT_NORMALIZE" "$out_file" -o "$out_file" -f "$form"
+        fi
+    done < <(find "$output_clean" -name "*.${ext}" -print0 2>/dev/null)
+}
+
+[[ $# -eq 0 ]] && {
+    usage_main
+    exit 1
+}
+
+case "$1" in
+    -h|--help|help)
+        usage_main
+        exit 0
+        ;;
+    pdf)
+        shift
+        run_pdf "$@"
+        exit 0
+        ;;
+    normalize)
+        shift
+        run_normalize "$@"
+        exit 0
+        ;;
+esac
+
+if is_pdf_like_input "$1"; then
+    run_pdf "$@"
+    exit 0
+fi
+
+echo "Error: unknown command '$1'" >&2
+echo "" >&2
+usage_main
+exit 1

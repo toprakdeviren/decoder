@@ -1,0 +1,100 @@
+# Build artifacts
+build/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+*.out
+
+# CMake build files
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+build/Makefile
+CPackConfig.cmake
+*.pc
+*Config.cmake
+*ConfigVersion.cmake
+
+# Debug files
+*.dSYM/
+*.pdb
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Cache directories
+.cache/
+.cache
+
+# Temporary files
+*.tmp
+*.temp
+*.log
+*.pid
+*.seed
+*.pid.lock
+lint.txt
+lint_report.json
+test_header
+
+# Test artifacts
+test-results/
+coverage/
+*.gcov
+*.gcda
+*.gcno
+
+# IDE / build-system artifacts
+compile_commands.json
+dist/
+
+# Documentation build
+docs/_build/
+docs/build/
+docs/html/
+
+# Python cache (for scripts)
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+
+# Backup files
+*.bak
+*.backup
+*.orig
+
+# Project specific directories
+backup/
+test-data/
+
+# Auto-generated data (downloaded UCD + generated LUT tables)
+# Use `make download-ucd` and `make regenerate-lut` to regenerate
+data/
+generated/
+*.large
+*.huge
+
+# Compiler specific
+*.d
+*.obj
+*.lib
+*.exp
+*.ilk
+*.pch

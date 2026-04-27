@@ -1,0 +1,20 @@
+# Decoder — Doxygen configuration (run: make docs)
+
+PROJECT_NAME           = Decoder
+PROJECT_BRIEF          = Unicode 17.0 C library
+OUTPUT_DIRECTORY       = docs
+CREATE_SUBDIRS         = NO
+ALLOW_UNICODE_NAMES    = YES
+
+INPUT                  = include src
+RECURSIVE              = YES
+FILE_PATTERNS          = *.h *.c
+EXCLUDE                = generated build
+
+GENERATE_HTML          = YES
+HTML_OUTPUT            = html
+GENERATE_LATEX         = NO
+
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = NO
+WARN_IF_DOC_ERROR      = YES
